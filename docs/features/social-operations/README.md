@@ -1,5 +1,9 @@
 # VibePublish Social Operations
 
+## Публичные паблики VK: чтение и комментарии — 2026-12-22
+
+Локальная реализация на ветке `chatgpt/vk-public-read-comments-clean`: публичные feed/item читаются через VK service/reader, комментарии — через VK user/editor, публикация самостоятельных постов остаётся только в прежнем маршруте собственных назначений. Все прежние read/admin маршруты продолжают использовать user/editor, group-token Long Poll оставлен отдельным существующим путём. Production bootstrap связывает `VK_SERVICE_TOKEN` с reader и `VK_USER_TOKEN1` с editor/media; source systemd unit и installer validator обновлены, но unit ещё не установлен. Выбранный offline regression-набор — 175 passed, 198 subtests passed; полный `pytest -q` не собрал 17 модулей из-за отсутствующих в локальном окружении Telethon/Playwright. Merge, deployment и live VK acceptance ещё не выполнены. Подробный контракт и границы: [VK public reads and comments](vk-public-read-comments.md).
+
 ## MAX reliability repair — 2026-11-03
 
 Live release readback found the same scheduled native ID, text/entities, clock, correlation and attachment count across independent loads, with only signed CDN URLs rotating. Status: **Not done** until follow-up live verification. Cross-load queue comparison uses attachment count; native receipts bind the fresh references with the existing source attribution, without comparing stale CDN URLs. In-page pre-dispatch media guards are preserved.

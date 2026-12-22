@@ -12,6 +12,22 @@ from .scripted import ScriptedTL, TelegramClient, tg_message
 from .test_native_adapters import setup, TARGETS, request, NOW
 
 
+def _production_vk_credentials(monkeypatch):
+    import importlib
+    import sys
+    import types
+
+    telethon = types.ModuleType('telethon')
+    telethon.TelegramClient = object
+    sessions = types.ModuleType('telethon.sessions')
+    sessions.StringSession = object
+    telethon.sessions = sessions
+    monkeypatch.setitem(sys.modules, 'telethon', telethon)
+    monkeypatch.setitem(sys.modules, 'telethon.sessions', sessions)
+    monkeypatch.delitem(sys.modules, 'deploy.devcoveer.production_worker', raising=False)
+    return importlib.import_module('deploy.devcoveer.production_worker').vk_credentials
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('provider', ['telegram', 'vk'])
 async def test_feed_pagination_reads_past_first_native_page_without_repeating(provider):
@@ -114,3 +130,59 @@ async def test_cancel_lost_ack_cannot_mistake_empty_queue_for_deletion():
     with pytest.raises(OutcomeUnknown):
         await adapter.reconcile(r, journal.checkpoint_json, journal.hooks)
     assert transport.effects == 2
+
+
+def test_production_vk_credentials_split_service_reader_from_user_editor(tmp_path, monkeypatch):
+    production_vk_credentials = _production_vk_credentials(monkeypatch)
+
+    env_file = tmp_path / "vk.env"
+    env_file.write_text(
+        "VK_USER_TOKEN1=fixture-user-token" + chr(10)
+        + "VK_SERVICE_TOKEN=fixture-service-token" + chr(10),
+        encoding="utf-8",
+    )
+    bundle = production_vk_credentials(env_file, "VK_USER_TOKEN1")
+    assert bundle["roles"]["reader"] == {
+        "token": "fixture-service-token", "kind": "service"
+    }
+    assert bundle["roles"]["editor"] == {
+        "token": "fixture-user-token", "kind": "user"
+    }
+    assert bundle["roles"]["media"] == {
+        "token": "fixture-user-token", "kind": "user"
+    }
+
+
+def test_production_vk_credentials_fail_closed_without_service_token(tmp_path, monkeypatch):
+    production_vk_credentials = _production_vk_credentials(monkeypatch)
+
+    env_file = tmp_path / "vk.env"
+    env_file.write_text("VK_USER_TOKEN1=fixture-user-token" + chr(10), encoding="utf-8")
+    with pytest.raises(DomainError, match="approved vk service token missing"):
+        production_vk_credentials(env_file, "VK_USER_TOKEN1")
+
+    env_file.write_text(
+        "VK_USER_TOKEN1=same-fixture-token" + chr(10)
+        + "VK_SERVICE_TOKEN=same-fixture-token" + chr(10),
+        encoding="utf-8",
+    )
+    with pytest.raises(DomainError, match="approved vk configuration invalid"):
+        production_vk_credentials(env_file, "VK_USER_TOKEN1")
+
+
+def test_production_worker_installer_requires_both_vk_token_role_keys():
+    from pathlib import Path
+    from deploy.devcoveer.install_production_worker import _validate_unit
+
+    unit = (
+        Path(__file__).resolve().parents[2]
+        / "deploy/devcoveer/vibepublish-worker.service"
+    ).read_bytes()
+    _validate_unit(unit)
+    outdated = unit.replace(
+        b"--vk-service-token-key VK_SERVICE_TOKEN",
+        b"",
+        1,
+    )
+    with pytest.raises(SystemExit, match="approved production provider mapping"):
+        _validate_unit(outdated)

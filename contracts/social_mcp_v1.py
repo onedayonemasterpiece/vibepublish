@@ -49,6 +49,7 @@ DATE = string(40, format="date-time")
 # Explicitly consume the whole URL: some MCP clients apply full-match pattern
 # validation rather than JSON Schema's search semantics.
 URL = string(4096, format="uri", pattern=r"^https://[^\s]+$")
+VK_PUBLIC_URL = string(4096, format="uri", pattern=r"^https://(?:www\.)?(?:vk\.com|vk\.ru)/[A-Za-z0-9_.-]{2,128}/?$")
 TELEGRAM_THREAD_URL = string(4096, format="uri", pattern=r"^https://t\.me/c/[1-9][0-9]*/[1-9][0-9]*/?$")
 KEY = string(128)
 LIMIT = {"type": "integer", "minimum": 1, "maximum": 50}
@@ -701,7 +702,8 @@ TOOLS[-1]["inputSchema"]["allOf"] = [{
 queries = [arm("item", {"item_ref": {"oneOf": [ID, URL]}}, ("item_ref",)),
     arm("dialogs", {"provider": PROVIDER}, ("provider",))]
 for k in ("feed", "stories", "scheduled", "notifications", "audience", "editorial_sample"):
-    queries.append(arm(k, {"destination": ALIAS}, ("destination",)))
+    destination = {"oneOf": [ALIAS, VK_PUBLIC_URL]} if k == "feed" else ALIAS
+    queries.append(arm(k, {"destination": destination}, ("destination",)))
 queries.append(arm("thread", {"item_ref": {"oneOf": [ID, TELEGRAM_THREAD_URL]}}, ("item_ref",)))
 queries.append(arm("reactions", {"item_ref": ID}, ("item_ref",)))
 queries += [arm("search", {"destination": ALIAS, "text": string(1000)}, ("destination", "text")),

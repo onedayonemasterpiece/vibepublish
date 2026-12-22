@@ -39,7 +39,7 @@ class VKAdapter:
     def __init__(self, transport, *, connection_id: str, account_type='vk_user', clock=time.time):
         self.transport, self.connection_id, self.account_type, self.clock = transport, connection_id, account_type, clock
 
-    def _connection(self, request):
+    def _connection(self, request, *, allow_public_slug=False):
         if request.connection_id != self.connection_id:
             raise DomainError('connection_mismatch')
         actual_type = getattr(self.transport, 'account_type', self.account_type)
@@ -49,8 +49,33 @@ class VKAdapter:
             raise DomainError('vk_account_type_needs_review')
         if hasattr(request, 'account_type') and request.account_type != self.account_type:
             raise DomainError('vk_account_type_mismatch')
-        if not re.fullmatch(r'-[1-9][0-9]*', request.native_target):
+        numeric = re.fullmatch(r'-[1-9][0-9]*', request.native_target)
+        public_slug = (allow_public_slug and request.kind == 'feed'
+                        and re.fullmatch(r'[A-Za-z0-9_.-]{2,128}', request.native_target))
+        if not (numeric or public_slug):
             raise DomainError('vk_community_binding_required')
+
+    async def _public_group(self, selector):
+        if getattr(self.transport, 'reader_kind', None) != 'service':
+            raise DomainError('vk_service_reader_token_required', next_action='reauthorize')
+        if not isinstance(selector, str):
+            raise DomainError('vk_community_binding_required')
+        group_selector = selector[1:] if re.fullmatch(r'-[1-9][0-9]*', selector) else selector
+        if not re.fullmatch(r'[A-Za-z0-9_.-]{2,128}', group_selector):
+            raise DomainError('vk_community_binding_required')
+        response = await self._call('groups.getById', role='reader', group_ids=group_selector, fields='is_closed')
+        groups = response.get('groups', []) if isinstance(response, dict) else response
+        if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
+            raise DomainError('vk_group_identity_mismatch')
+        group = groups[0]
+        ident = group.get('id')
+        if type(ident) is not int or ident <= 0:
+            raise DomainError('vk_group_identity_mismatch')
+        if group_selector.isdecimal() and ident != int(group_selector):
+            raise DomainError('vk_group_identity_mismatch')
+        if group.get('is_closed') != 0:
+            raise DomainError('vk_public_community_required')
+        return f'-{ident}'
 
     async def _call(self, method: str, *, role=None, **params):
         # Exact fixed-role methods; transport independently checks the vocabulary.
@@ -133,6 +158,22 @@ class VKAdapter:
     async def inspect(self, request: ProviderRequest) -> Capability:
         try:
             self._story_link(request)
+            if request.action == 'reply':
+                if (self.account_type != 'vk_user' or request.account_type != 'vk_user'
+                        or request.surface != 'post' or request.scheduled_at
+                        or request.existing or request.source or request.assets):
+                    raise DomainError('vk_comment_user_token_required')
+                self._connection(request)
+                subject = request.subject
+                if (subject is None or subject.namespace != 'published'
+                        or subject.native_target != request.native_target
+                        or subject.reply_to_native_id is not None):
+                    raise DomainError('engagement_requires_published_subject')
+                if not plain_text(request, limit=16000).strip():
+                    raise DomainError('vk_comment_text_required')
+                if not self.transport.permits('editor', 'wall.createComment', group_id=-int(request.native_target)):
+                    raise DomainError('vk_token_role_not_permitted', next_action='contact_owner')
+                return Capability('supported', 'Public VK post reply via user token; exact source and comment readback required', evidence='provider_read_preflight_only')
             if request.surface not in {'post', 'story'}:
                 raise DomainError('vk_surface_needs_review')
             if request.surface == 'story':
@@ -339,11 +380,11 @@ class VKAdapter:
                 raise DomainError('vk_queue_read_incomplete')
         raise DomainError('vk_queue_read_incomplete')
 
-    async def _exact(self, target, ident, namespace):
+    async def _exact(self, target, ident, namespace, *, role=None):
         if namespace == 'scheduled':
             raw = await self._exact_raw(target, ident, namespace)
             return self._item(raw, namespace, target) if raw else None
-        response = await self._call('wall.getById', posts=f'{target}_{ident}', extended=0)
+        response = await self._call('wall.getById', role=role, posts=f'{target}_{ident}', extended=0)
         rows = _items(response)
         if not rows:
             return None
@@ -391,11 +432,11 @@ class VKAdapter:
             raise DomainError('linked_story_parent_mapping_unproven')
         return await self._exact(target, next(iter(candidates)), 'published')
 
-    async def _exact_raw(self, target, ident, namespace):
+    async def _exact_raw(self, target, ident, namespace, *, role=None):
         if namespace == 'scheduled':
             rows = await self._queue(target, exact_id=ident)
             return rows[0] if rows else None
-        rows = _items(await self._call('wall.getById', posts=f'{target}_{ident}', extended=0))
+        rows = _items(await self._call('wall.getById', role=role, posts=f'{target}_{ident}', extended=0))
         if not rows:
             return None
         if len(rows) == 1 and rows[0].get('is_deleted') is True:
@@ -559,6 +600,13 @@ class VKAdapter:
         if capability.status != 'supported':
             raise DomainError(capability.reason, next_action='contact_owner')
         state = {}
+        if request.action == 'reply':
+            target = await self._public_group(request.native_target)
+            observed = await self._exact(target, request.subject.native_id, 'published', role='reader')
+            if observed is None:
+                raise DomainError('remote_item_missing', next_action='refresh')
+            same_existing(request.subject, observed)
+            return Prepared(request, capability, canonical(state))
         if request.existing:
             observed = (await self._story_exact(request.native_target, request.existing.native_id)
                         if request.surface == 'story'
@@ -572,6 +620,8 @@ class VKAdapter:
 
     async def execute(self, prepared: Prepared, hooks: Hooks) -> Observation:
         r = prepared.request
+        if r.action == 'reply':
+            return await self._execute_reply(r, hooks)
         group = await self._rights(r)
         state = json.loads(prepared.state_json)
         if r.surface == 'story':
@@ -655,6 +705,46 @@ class VKAdapter:
             raise OutcomeUnknown('vk_mutation_acknowledgement_missing')
         await hooks.checkpoint('vk_response', saved_checkpoint(r, **checkpoint))
         return await self._observe(r, checkpoint, hooks)
+
+    async def _observe_reply(self, request, target, comment_id):
+        response = await self._call('wall.getComment', role='editor', owner_id=int(target),
+                                  comment_id=int(comment_id), extended=0)
+        rows = _items(response)
+        if len(rows) != 1:
+            raise OutcomeUnknown('vk_comment_readback_missing')
+        raw = rows[0]
+        expected_text = plain_text(request, limit=16000)
+        if (type(raw.get('id')) is not int or raw['id'] != int(comment_id)
+                or raw.get('owner_id') != int(target)
+                or raw.get('post_id') != int(request.subject.native_id)
+                or raw.get('text') != expected_text):
+            raise OutcomeUnknown('vk_comment_readback_identity_mismatch')
+        observed_at = timestamp(raw['date']) if type(raw.get('date')) is int and raw['date'] > 0 else timestamp(self.clock())
+        item = RemoteItem(str(comment_id), 'published', raw['text'], '', observed_at,
+                           native_target=target, reply_to_native_id=request.subject.native_id)
+        return Observation('published', (replace(item, fingerprint=identity(item)),))
+
+    async def _execute_reply(self, request, hooks, *, dispatch=True):
+        target = await self._public_group(request.native_target)
+        observed = await self._exact(target, request.subject.native_id, 'published', role='reader')
+        if observed is None:
+            raise DomainError('remote_item_missing', next_action='refresh')
+        same_existing(request.subject, observed)
+        params = {'owner_id': int(target), 'post_id': int(request.subject.native_id),
+                  'message': plain_text(request, limit=16000),
+                  'guid': digest([request.operation_id, request.attempt_id, 'wall.createComment'])}
+        checkpoint = {'comment_id': None, 'media': [], 'retryable_wall_post': False}
+        await hooks.checkpoint('vk_comment_prepared', saved_checkpoint(request, **checkpoint))
+        if dispatch:
+            await hooks.before_effect(request.attempt_id, request.plan_digest)
+        response = await self._call('wall.createComment', role='editor', **params)
+        ident = response.get('comment_id') if isinstance(response, dict) else None
+        if type(ident) is not int or ident <= 0:
+            raise OutcomeUnknown('vk_comment_response_identity_missing')
+        checkpoint['comment_id'] = str(ident)
+        await hooks.checkpoint('vk_comment_response', saved_checkpoint(request, **checkpoint))
+        await hooks.emit_progress('reading_back', 'started', 'Reading exact VK comment identity')
+        return await self._observe_reply(request, target, ident)
 
     async def _execute_story(self, r, group, hooks):
         if r.existing:
@@ -887,6 +977,15 @@ class VKAdapter:
     async def reconcile(self, request: ProviderRequest, checkpoint: str, hooks: Hooks) -> Observation:
         self._connection(request)
         state = load_checkpoint(request, checkpoint)
+        if request.action == 'reply':
+            if state.get('comment_id'):
+                target = await self._public_group(request.native_target)
+                observed = await self._exact(target, request.subject.native_id, 'published', role='reader')
+                if observed is None:
+                    raise DomainError('remote_item_missing', next_action='refresh')
+                same_existing(request.subject, observed)
+                return await self._observe_reply(request, target, state['comment_id'])
+            return await self._execute_reply(request, hooks, dispatch=False)
         if request.surface == 'story':
             return await self._observe_story(request, state, hooks)
         if not state.get('id') and request.action == 'publish' and request.scheduled_at:
@@ -956,12 +1055,20 @@ class VKAdapter:
                         downloads=tuple(downloads))
 
     async def read(self, request: ReadRequest, hooks: Hooks) -> ReadPage:
-        self._connection(request)
+        if request.public_source:
+            if request.kind not in {'feed', 'item'} or self.account_type != 'vk_user':
+                raise DomainError('vk_public_read_not_enabled')
+            self._connection(request, allow_public_slug=request.kind == 'feed')
+            request = replace(request, native_target=await self._public_group(request.native_target))
+        else:
+            self._connection(request)
         if request.kind == 'item':
             if request.namespace not in {'published', 'scheduled'}:
-                item = await self._exact(request.native_target, request.native_item, request.namespace)
+                item = await self._exact(request.native_target, request.native_item, request.namespace,
+                                        role='reader' if request.public_source else None)
                 return ReadPage((item,) if item else ())
-            raw = await self._exact_raw(request.native_target, request.native_item, request.namespace)
+            raw = await self._exact_raw(request.native_target, request.native_item, request.namespace,
+                                       role='reader' if request.public_source else None)
             return await self._exact_photo_page(raw, self._item(raw, request.namespace, request.native_target)) if raw else ReadPage(())
         if request.kind == 'scheduled':
             items = await self._queue(request.native_target)
@@ -980,7 +1087,8 @@ class VKAdapter:
             start = offset-1 if previous else 0
             size = request.limit+2 if previous else request.limit+1
             response = (await self._call('wall.search', owner_id=int(request.native_target), query=request.text, count=size, offset=start)
-                        if request.kind == 'search' else await self._call('wall.get', owner_id=int(request.native_target), filter='all', count=size, offset=start))
+                        if request.kind == 'search' else await self._call('wall.get', role='reader' if request.public_source else None,
+                                                                  owner_id=int(request.native_target), filter='all', count=size, offset=start))
             rows = _items(response)
             items = [self._item(raw, 'published', request.native_target) for raw in rows]
             if previous:
