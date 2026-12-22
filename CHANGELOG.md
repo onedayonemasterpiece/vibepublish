@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- VK public read/comments: align the foreign-permalink regression with the owner-approved public reader route without creating a foreign destination binding; update the production credential fixture to require distinct service-reader and user-editor tokens while preserving exact-key/no-fallback checks. No live provider access or rollout is implied.
+
 - Production worker: align the canonical VK token selection and installer regression checks with the verified owner credential `VK_USER_TOKEN1`; preserve explicit selection without fallback. Live activation and the missed publication remain separate from source delivery.
 
 - VK photo reads: record per-download duration, DNS/header timing and cancellation phase in existing sanitized provider diagnostics. Preserve read results, photo budget and no-retry behavior.

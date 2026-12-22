@@ -157,8 +157,15 @@ def test_legacy_selection_conflict_rejected(tmp_path):
 def test_vk_exact_key_and_no_fallback(tmp_path):
     env = tmp_path / 'vk.env'
     env.write_text('APPROVED=fixture-selected\nVK_USER_TOKEN=fixture-other\n')
+    # The reader is a distinct service credential; editor/media retain the
+    # explicitly selected user token. Never collapse the two roles.
+    env.write_text(env.read_text() + chr(10) + 'VK_SERVICE_TOKEN=fixture-service-token')
     bundle = production.vk_credentials(env, 'APPROVED')
-    assert all(value['token'] == 'fixture-selected' for value in bundle['roles'].values())
+    assert bundle['roles'] == {
+        'reader': {'token': 'fixture-service-token', 'kind': 'service'},
+        'editor': {'token': 'fixture-selected', 'kind': 'user'},
+        'media': {'token': 'fixture-selected', 'kind': 'user'},
+    }
     with pytest.raises(DomainError) as exc:
         production.vk_credentials(env, 'MISSING')
     assert exc.value.code == 'approved_vk_user_token_missing'
