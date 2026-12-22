@@ -490,12 +490,14 @@ async def test_vk_unsupported_attachment_is_readable_but_never_edited(tmp_path, 
 
 
 @pytest.mark.asyncio
-async def test_vk_permalink_does_not_grant_another_group(tmp_path):
+async def test_vk_public_permalink_does_not_create_foreign_group_binding(tmp_path):
     env = setup(tmp_path)
-    denied = await env.app.call(env.actor, "vibepublish_read", {
+    accepted = await env.app.call(env.actor, "vibepublish_read", {
         "query": {"kind": "item", "item_ref": "https://vk.com/wall-241261192_223"}})
-    assert denied["error"]["code"] == "item_link_not_bound"
+    assert accepted["state"] == "accepted", accepted
     with env.store.connection() as db:
+        # Public read uses the existing VK reader carrier; it must not grant a
+        # permanent destination binding to the foreign community.
         assert db.execute("SELECT count(*) FROM bindings").fetchone()[0] == 1
 
 

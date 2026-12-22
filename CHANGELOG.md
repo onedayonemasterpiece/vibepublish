@@ -2,11 +2,15 @@
 
 ## [Unreleased]
 
+- VK public read/comments: align the foreign-permalink regression with the owner-approved public reader route without creating a foreign destination binding; update the production credential fixture to require distinct service-reader and user-editor tokens while preserving exact-key/no-fallback checks. No live provider access or rollout is implied.
+
 - Production worker: align the canonical VK token selection and installer regression checks with the verified owner credential `VK_USER_TOKEN1`; preserve explicit selection without fallback. Live activation and the missed publication remain separate from source delivery.
 
 - VK photo reads: record per-download duration, DNS/header timing and cancellation phase in existing sanitized provider diagnostics. Preserve read results, photo budget and no-retry behavior.
 
 - Production worker: terminate on an unhandled SQLite failure before asynchronous cleanup can stall systemd recovery; preserve existing lock-contention handling, durable UNKNOWN and fencing semantics. Live verification remains separate.
+
+- VK public community reads and comments: add a separate read-only public-wall route using the configured service reader and exact owner/post identity; add user-token `wall.createComment` with a frozen `guid`, durable dispatch checkpoint and `wall.getComment` readback. The one-operation authority does not grant a permanent foreign destination binding or publish right. Existing own/managed community publishing route remains unchanged. Production bootstrap maps `VK_SERVICE_TOKEN` to reader and `VK_USER_TOKEN1` to user editor/media; legacy reads remain user/editor. The source systemd unit names both keys. The comment checkpoint uses `comment_id` and existing same-attempt reconciliation with the same frozen `guid` after a lost acknowledgement; no duplicate effect in regression. Group-token Long Poll remains on its original role; the installer validator requires both key selectors. Offline selected regression: 175 passed, 198 subtests passed; full-suite collection remains blocked by missing local Telethon/Playwright dependencies. Live token scopes, installed service reload and provider acceptance remain unverified. [Feature contract](docs/features/social-operations/vk-public-read-comments.md).
 
 - Story Carousel: document the exact existing point/card shape and all four modality values in ordinary author steps; distinguish editorial roles/headings from JSON fields and complete new entities from partial patches. No schema/API change.
 

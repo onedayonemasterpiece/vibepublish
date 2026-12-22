@@ -221,6 +221,7 @@ class ReadRequest:
     namespace: str | None = None
     text: str = ""
     topic_root_id: str | None = field(default=None, repr=False)
+    public_source: bool = False
 
 
 @dataclass(frozen=True, slots=True)

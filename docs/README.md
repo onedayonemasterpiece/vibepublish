@@ -1,5 +1,7 @@
 # Documentation
 
+**VK public community reads/comments (2026-12-22):** [Feature contract](features/social-operations/vk-public-read-comments.md). Public wall reads use the configured VK service reader; comments use the current VK user editor; standalone post publication remains restricted to existing owned/managed destinations. Offline regression/contract/deployment tests passed; live configuration and rollout remain unverified.
+
 ## Story Carousel: full requirements and actual delivery — 2026-11-07
 
 Start with the [canonical feature](features/story-carousel/README.md) and the

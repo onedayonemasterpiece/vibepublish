@@ -86,15 +86,23 @@ def telegram_credentials(path: Path, *, session_key="VIBE_PUBLISH_TG_SESSION",
     return {"api_id": api_id_int, "api_hash": api_hash, "session": session}
 
 
-def vk_credentials(path: Path, token_key: str):
+def vk_credentials(path: Path, token_key: str, service_token_key: str = "VK_SERVICE_TOKEN"):
     values = dotenv_values(path)
-    token = values.get(token_key)
-    if not token:
+    if not token_key or not service_token_key or token_key == service_token_key:
+        raise DomainError("approved_vk_configuration_invalid")
+    user_token = values.get(token_key)
+    if not user_token:
         raise DomainError("approved_vk_user_token_missing")
+    service_token = values.get(service_token_key)
+    if not service_token:
+        raise DomainError("approved_vk_service_token_missing")
+    if service_token == user_token:
+        raise DomainError("approved_vk_configuration_invalid")
     return {
         "roles": {
-            role: {"token": token, "kind": "user"}
-            for role in ("reader", "editor", "media")
+            "reader": {"token": service_token, "kind": "service"},
+            "editor": {"token": user_token, "kind": "user"},
+            "media": {"token": user_token, "kind": "user"},
         }
     }
 
@@ -164,6 +172,7 @@ async def run(
     vk_env_file: Path | None,
     *,
     vk_token_key: str,
+    vk_service_token_key: str = "VK_SERVICE_TOKEN",
     codex_task_artifacts: Path | None = None,
     knowledge_base: bool = False,
     once: bool = False,
@@ -185,7 +194,7 @@ async def run(
     if 'vk' in selected:
         if vk_env_file is None or not vk_token_key:
             raise DomainError('approved_vk_configuration_missing')
-        bundles[VK_REFERENCE] = json.dumps(vk_credentials(vk_env_file, vk_token_key))
+        bundles[VK_REFERENCE] = json.dumps(vk_credentials(vk_env_file, vk_token_key, vk_service_token_key))
     if 'max' in selected:
         max_profile = os.environ.get(MAX_REFERENCE)
         if not max_profile:
@@ -266,6 +275,7 @@ def main():
     parser.add_argument("--telegram-env-file", required=True, type=Path)
     parser.add_argument("--vk-env-file", type=Path)
     parser.add_argument("--vk-token-key", default="")
+    parser.add_argument("--vk-service-token-key", default="VK_SERVICE_TOKEN")
     topology = parser.add_mutually_exclusive_group()
     topology.add_argument("--telegram-only", action="store_true",
                         help="Explicit Telegram-only topology; rejects other active providers")
@@ -285,6 +295,7 @@ def main():
                 args.telegram_env_file,
                 args.vk_env_file,
                 vk_token_key=args.vk_token_key,
+                vk_service_token_key=args.vk_service_token_key,
                 codex_task_artifacts=args.codex_task_artifacts,
                 once=args.once,
                 knowledge_base=args.knowledge_base,
