@@ -558,6 +558,18 @@ class Application:
     def _key(self, db, actor, key, identity, op):
         db.execute('INSERT INTO request_keys VALUES(?,?,?,?,?,?)', (actor.tenant_id, actor.principal_id, key, identity, op, self.store.clock()))
 
+    def _vk_public_reader_binding(self, db, actor):
+        if not actor.owner:
+            raise DomainError('access_denied', next_action='contact_owner')
+        candidates = [dict(row) for row in self.store.bindings(db, actor)
+                       if row['provider'] == 'vk' and row['account_type'] == 'vk_user']
+        connections = {row['connection_id'] for row in candidates}
+        if not candidates:
+            raise DomainError('vk_user_connection_unavailable', next_action='reauthorize')
+        if len(connections) != 1:
+            raise DomainError('vk_user_connection_ambiguous', next_action='contact_owner')
+        return sorted(candidates, key=lambda row: row['alias'])[0]
+
     def _targets(self, db, actor, aliases):
         result = {}
         for alias in aliases:
@@ -812,16 +824,33 @@ class Application:
                     if actual not in ('publish', 'forward', 'reply', 'react'):
                         raise DomainError('capability_not_implemented', next_action='contact_owner')
                     if actual in ('reply','react'):
+                        public_vk_comment_binding_target = None
                         reference=self.resolve_item(db,actor,target['item_ref'])
-                        binding=self.store.binding(db,actor,binding_id=reference['binding_id'])
-                        if binding['provider']!='max' or binding['account_type'] not in ('max_web','fake'):
-                            raise DomainError('engagement_provider_not_enabled')
+                        binding=dict(self.store.binding(db,actor,binding_id=reference['binding_id']))
                         subject=json.loads(reference['snapshot']);subject['media_hashes']=[]
                         if subject['namespace']!='published':raise DomainError('engagement_requires_published_subject')
+                        if actual == 'reply' and binding['provider'] == 'vk':
+                            if (not actor.owner or binding['account_type'] != 'vk_user'
+                                    or not (isinstance(subject.get('native_target'), str)
+                                            and subject['native_target'].startswith('-')
+                                            and subject['native_target'][1:].isdigit()
+                                            and not subject['native_target'][1:].startswith('0'))
+                                    or subject.get('reply_to_native_id')):
+                                raise DomainError('engagement_provider_not_enabled')
+                            # A public post may belong to any group; preserve the user session
+                            # and connection, but bind this one reply plan to the post owner.
+                            public_vk_comment_binding_target = binding['native_id']
+                            binding['native_id'] = subject['native_target']
+                            binding['rights'] = canonical(sorted(set(json.loads(binding['rights'])) | {'reply'}))
+                        elif binding['provider'] != 'max' or binding['account_type'] not in ('max_web','fake'):
+                            raise DomainError('engagement_provider_not_enabled')
                         body=target.get('content',{'text':subject['text']})
                         intent_target={'content':body,'delivery':{'kind':'now'}}
                         plan=self._plan(db,actor,binding,intent_target,actual,subject if actual=='react' else None)
                         plan.update(subject=subject,subject_ref=target['item_ref'],reaction=target.get('reaction'),reaction_mode=target.get('mode'))
+                        if public_vk_comment_binding_target is not None:
+                            plan['public_vk_comment'] = True
+                            plan['public_vk_comment_binding_target'] = public_vk_comment_binding_target
                         plans=[plan]
                     else:
                         if action == 'media_store':
@@ -1189,15 +1218,29 @@ class Application:
                 if kind == 'thread':
                     b, topic_root_id = self._telegram_thread(db, actor, query['item_ref'])
                     intent['_topic_root_id'] = topic_root_id
-                elif kind in {'item','reactions'}:
+                elif kind in {'item','reactions','feed'}:
                     if kind == 'item' and query['item_ref'].startswith('https://'):
-                        # Exact Telegram permalink inside an existing grant. Reading it
-                        # produces a fresh native snapshot ref for safe in-place edits.
-                        # A URL alone never creates a destination or authorization.
+                        # Exact Telegram permalink inside an existing grant. A public VK
+                        # post can instead use the existing VK user session as a reader carrier.
                         source = parse_source(query['item_ref'])
                         if source.provider == 'vk':
                             matches = [dict(row) for row in self.store.bindings(db, actor)
                                        if row['provider'] == 'vk' and row['native_id'] == source.channel]
+                            if len(matches) == 1:
+                                b = matches[0]
+                            elif actor.owner and not matches:
+                                try:
+                                    b = self._vk_public_reader_binding(db, actor)
+                                except DomainError as exc:
+                                    if exc.code == 'vk_user_connection_unavailable':
+                                        raise DomainError('item_link_not_bound', next_action='contact_owner') from None
+                                    raise
+                                intent['_public_vk_source'] = True
+                                intent['_native_target'] = source.channel
+                            else:
+                                raise DomainError('item_link_not_bound', next_action='contact_owner')
+                            intent['_native_item'] = source.item
+                            intent['_namespace'] = 'published'
                         elif source.provider == 'telegram':
                             matches = [dict(row) for row in self.store.bindings(db, actor)
                                        if row['provider'] == 'telegram' and (
@@ -1210,16 +1253,28 @@ class Application:
                                     matches = ordinary
                         else:
                             raise DomainError('item_link_provider_not_enabled')
-                        if len(matches) != 1:
-                            raise DomainError('item_link_not_bound', next_action='contact_owner')
-                        b = matches[0]
-                        intent['_native_item'] = source.item
-                        intent['_namespace'] = 'published'
+                        if source.provider == 'telegram':
+                            if len(matches) != 1:
+                                raise DomainError('item_link_not_bound', next_action='contact_owner')
+                            b = matches[0]
+                            intent['_native_item'] = source.item
+                            intent['_namespace'] = 'published'
+                    elif kind == 'feed' and query['destination'].startswith('https://'):
+                        if not actor.owner:
+                            raise DomainError('access_denied', next_action='contact_owner')
+                        from adapters.vk_discovery import parse_destination
+                        selector = parse_destination({'url': query['destination']})
+                        b = self._vk_public_reader_binding(db, actor)
+                        intent['_public_vk_source'] = True
+                        intent['_native_target'] = selector
                     else:
-                        ref = self.resolve_item(db, actor, query['item_ref'])
-                        b = self.store.binding(db, actor, binding_id=ref['binding_id'])
-                        intent['_native_item'] = ref['native_id']
-                        intent['_namespace'] = ref['namespace']
+                        if kind == 'feed':
+                            b = self.store.binding(db, actor, alias=query['destination'])
+                        else:
+                            ref = self.resolve_item(db, actor, query['item_ref'])
+                            b = self.store.binding(db, actor, binding_id=ref['binding_id'])
+                            intent['_native_item'] = ref['native_id']
+                            intent['_namespace'] = ref['namespace']
                         if kind == 'reactions' and (b['provider'] != 'max' or ref['namespace'] != 'published'):
                             raise DomainError('reaction_read_surface_not_enabled')
                 else:

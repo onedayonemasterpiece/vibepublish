@@ -35,7 +35,7 @@ async def resolve(adapter, command):
     if adapter.account_type not in {"vk_user", "vk_group"}:
         raise DomainError("vk_discovery_connection_unsupported")
     response = await adapter._call(
-        "groups.getById", role="reader", group_ids=selector,
+        "groups.getById", role="editor", group_ids=selector,
         fields="is_admin,admin_level,is_closed,screen_name,name",
     )
     groups = response.get("groups") if isinstance(response, dict) else response

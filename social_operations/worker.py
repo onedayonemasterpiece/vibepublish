@@ -170,7 +170,9 @@ class Worker:
                     bool(plan.get('basic_group_schedule_authorized'))
                     and 'basic_group_schedule' not in current_rights
                 )
-                if (b['epoch'] != child['binding_epoch'] or required not in current_rights
+                public_vk_reply = self.public_vk_reply_authority(b, plan, actor)
+                if (b['epoch'] != child['binding_epoch']
+                        or (required not in current_rights and not public_vk_reply)
                         or special_schedule_revoked):
                     raise DomainError('access_revoked', next_action='reauthorize')
                 if current['lease_until'] < self.store.clock():
@@ -588,15 +590,45 @@ class Worker:
                 if stale.code != 'stale_worker':
                     raise
 
+    @staticmethod
+    def public_vk_reply_authority(binding, plan, actor):
+        binding = dict(binding)
+        subject = plan.get('subject') or {}
+        target = plan.get('native_target')
+        carrier_target = plan.get('public_vk_comment_binding_target')
+        return bool(
+            plan.get('public_vk_comment') is True
+            and actor.owner
+            and plan.get('action') == 'reply'
+            and plan.get('provider') == 'vk'
+            and plan.get('account_type') == 'vk_user'
+            and binding.get('provider') == 'vk'
+            and binding.get('account_type') == 'vk_user'
+            and binding.get('id') == plan.get('binding_id')
+            and binding.get('native_id') == carrier_target
+            and binding.get('connection_id') == plan.get('connection_id')
+            and binding.get('destination_id') == plan.get('destination_id')
+            and binding.get('secret_ref') == plan.get('secret_ref')
+            and isinstance(target, str) and target.startswith('-')
+            and target[1:].isdigit() and not target[1:].startswith('0')
+            and subject.get('namespace') == 'published'
+            and subject.get('native_target') == target
+            and subject.get('native_id')
+            and not subject.get('reply_to_native_id')
+        )
+
     def recovery_authority(self, db, op, child, actor):
         self.store.current(db, actor)
         if op['actor_epoch'] != actor.epoch:
             raise DomainError('access_revoked', next_action='reauthorize')
         b = self.store.binding(db, actor, binding_id=child['binding_id'])
         plan = json.loads(child['plan'])
-        if b['epoch'] != child['binding_epoch'] or plan['action'] not in json.loads(b['rights']):
+        public_vk_reply = self.public_vk_reply_authority(b, plan, actor)
+        if (b['epoch'] != child['binding_epoch']
+                or (plan['action'] not in json.loads(b['rights']) and not public_vk_reply)):
             raise DomainError('access_revoked', next_action='reauthorize')
-        if any(b[key] != plan[key] for key in ('connection_id', 'destination_id', 'account_type', 'secret_ref')) or b['native_id'] != plan['native_target']:
+        if (any(b[key] != plan[key] for key in ('connection_id', 'destination_id', 'account_type', 'secret_ref'))
+                or (b['native_id'] != plan['native_target'] and not public_vk_reply)):
             raise DomainError('recovery_binding_changed', next_action='reauthorize')
         if digest(plan) != child['plan_digest']:
             raise DomainError('plan_mismatch')
@@ -723,13 +755,16 @@ class Worker:
             raise OutcomeUnknown('published_namespace_mismatch')
         if action in ('reply','react'):
             subject=plan.get('subject')
-            if not subject or plan['provider']!='max' or remote.namespace!='published':
+            if not subject or remote.namespace!='published':
                 raise OutcomeUnknown('engagement_subject_missing')
             if action=='reply':
-                if remote.reply_to_native_id!=subject['native_id'] or remote.native_id==subject['native_id']:
+                supported = (plan['provider'] == 'max' or
+                             (plan['provider'] == 'vk' and plan['account_type'] == 'vk_user'))
+                if (not supported or remote.reply_to_native_id!=subject['native_id']
+                        or remote.native_id==subject['native_id']):
                     raise OutcomeUnknown('reply_subject_mismatch')
             else:
-                if (not remote.own_reactions_observed or remote.native_id!=subject['native_id'] or remote.text!=subject['text']
+                if (plan['provider'] != 'max' or not remote.own_reactions_observed or remote.native_id!=subject['native_id'] or remote.text!=subject['text']
                         or remote.observed_media!=RemoteItem(**subject).observed_media
                         or (plan['reaction'] in remote.own_reactions)!=(plan['reaction_mode']=='add')):
                     raise OutcomeUnknown('reaction_subject_or_state_mismatch')
@@ -931,9 +966,10 @@ class Worker:
                         or args.get('_namespace') != proof['namespace']):
                     raise DomainError('access_denied', next_action='contact_owner')
         query = args['query']
-        request = ReadRequest(b['connection_id'], b['native_id'], query['kind'], args.get('limit', 25), args.get('_provider_cursor'),
+        request = ReadRequest(b['connection_id'], args.get('_native_target', b['native_id']), query['kind'], args.get('limit', 25), args.get('_provider_cursor'),
                               args.get('_native_item'), args.get('_namespace'), query.get('text', ''),
-                              topic_root_id=args.get('_topic_root_id'))
+                              topic_root_id=args.get('_topic_root_id'),
+                              public_source=bool(args.get('_public_vk_source')))
         # Browser reads include account verification, native history and exact
         # media readback. Keep them bounded without applying the API-only 30s cap.
         budget = 120 if args.get('_media_store_get') else 90 if b['provider']=='max' and b['account_type']=='max_web' else 30
@@ -1023,12 +1059,31 @@ class Worker:
                     media_entry.update(width=verified.width, height=verified.height)
                 downloads.setdefault(media.item_native_id, []).append(media_entry)
             items = []
+            public_target = None
             for remote in page.items:
-                if remote.native_target != b['native_id']:
-                    raise DomainError('wrong_target_readback', next_action='contact_owner')
-                self.save_fact(db, b['destination_id'], remote)
+                if request.public_source:
+                    target = remote.native_target
+                    if (b['provider'] != 'vk' or not isinstance(target, str)
+                            or not target.startswith('-') or not target[1:].isdigit()
+                            or target[1:].startswith('0')):
+                        raise DomainError('wrong_target_readback', next_action='contact_owner')
+                    if public_target is None:
+                        public_target = target
+                    elif target != public_target:
+                        raise DomainError('mixed_public_targets', next_action='contact_owner')
+                    if request.kind == 'item' and target != request.native_target:
+                        raise DomainError('wrong_target_readback', next_action='contact_owner')
+                else:
+                    if remote.native_target != b['native_id']:
+                        raise DomainError('wrong_target_readback', next_action='contact_owner')
+                    self.save_fact(db, b['destination_id'], remote)
                 item = self.app.project_item(db, actor, b, asdict(remote),
                                              media_assets=downloads.get(remote.native_id, ()))
+                if request.public_source:
+                    item['public_source'] = True
+                    item['native_target'] = remote.native_target
+                    if remote.url:
+                        item['url'] = remote.url
                 if request.kind == 'thread':
                     item['media'] = [{'role': 'document' if ref.startswith('document:') else 'image'}
                                      for ref in remote.provider_media]

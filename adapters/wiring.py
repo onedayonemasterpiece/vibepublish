@@ -46,12 +46,13 @@ def vk_credentials(bundle):
     result = {}
     for role, value in bundle['roles'].items():
         if (not isinstance(value, dict) or set(value) - {'token', 'kind', 'group_id'}
-                or not {'token', 'kind'} <= set(value) or value['kind'] not in {'user', 'group'}
+                or not {'token', 'kind'} <= set(value)
+                or value['kind'] not in ({'user', 'group', 'service'} if role == 'reader' else {'user', 'group'})
                 or not isinstance(value['token'], str) or not 1 <= len(value['token']) <= 8192):
             raise DomainError('native_credentials_invalid', next_action='reauthorize')
         if value['kind'] == 'group' and (type(value.get('group_id')) is not int or value['group_id'] <= 0):
             raise DomainError('native_credentials_invalid', next_action='reauthorize')
-        if value['kind'] == 'user' and value.get('group_id') is not None:
+        if value['kind'] in {'user', 'service'} and value.get('group_id') is not None:
             raise DomainError('native_credentials_invalid', next_action='reauthorize')
         result[role] = VKToken(value['token'], value['kind'], value.get('group_id'))
     if 'editor' not in result:

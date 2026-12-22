@@ -1,5 +1,9 @@
 # VibePublish Social Operations
 
+## Публичные паблики VK: чтение и комментарии — 2026-12-22
+
+Локальная реализация на ветке `chatgpt/vk-public-read-comments`: публичные feed/item читаются через VK service/reader, комментарии — через VK user/editor, публикация самостоятельных постов остаётся только в прежнем маршруте собственных назначений. Все прежние read/admin маршруты продолжают использовать user/editor, group-token Long Poll оставлен отдельным существующим путём. Production bootstrap связывает `VK_SERVICE_TOKEN` с reader и `VK_USER_TOKEN3` с editor/media; source systemd unit и installer validator обновлены, но unit ещё не установлен. Выбранный offline regression-набор — 175 passed, 198 subtests passed; полный `pytest -q` не собрал 17 модулей из-за отсутствующих в локальном окружении Telethon/Playwright. Merge, deployment и live VK acceptance ещё не выполнены. Подробный контракт и границы: [VK public reads and comments](vk-public-read-comments.md).
+
 ## Исходящие предложения каруселей в чужие паблики VK — 2026-11-10
 
 **Требования: Fixed. Код и offline-проверки: реализованы в отдельной ветке. Развёртывание и живой тест: Not done / Not confirmed by user.** Новый владелец-only MCP-путь `vibepublish_vk_proposals` создаёт *предложение на модерацию*, а не публикует пост от имени другого сообщества. Сведения о собственных отправках показываются командой `list`; административный inbox чужого сообщества не читается. Описание сценария, прав доступа, `wall.post` и отказов, нативных вложений, антидублей и приёмки: [VK community proposals](vk-community-proposals.md). Реальная карусель для проверки — [VK270](https://vk.com/wall-241261191_270), шесть фотографий подтверждены свежим read 10.11; отправка в чужую предложку ещё не подтверждена.

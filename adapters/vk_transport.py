@@ -24,22 +24,24 @@ API_VERSION = '5.199'  # Donor-tested contract, not an assertion of latest API.
 POLICIES = {
     'groups.getLongPollSettings': ('reader', {'group_id'}, {'group_id'}),
     'groups.getLongPollServer': ('reader', {'group_id'}, {'group_id'}),
-    'groups.getById': ('reader', {'group_ids'}, {'group_ids', 'fields'}),
-    'wall.getById': ('reader', {'posts'}, {'posts', 'extended'}),
+    'groups.getById': ('editor', {'group_ids'}, {'group_ids', 'fields'}),
+    'wall.getById': ('editor', {'posts'}, {'posts', 'extended'}),
     'wall.get': ('editor', {'owner_id', 'filter', 'count', 'offset'}, {'owner_id', 'filter', 'count', 'offset'}),
-    'wall.search': ('reader', {'owner_id', 'query', 'count', 'offset'}, {'owner_id', 'query', 'count', 'offset'}),
+    'wall.search': ('editor', {'owner_id', 'query', 'count', 'offset'}, {'owner_id', 'query', 'count', 'offset'}),
     'photos.getWallUploadServer': ('media', {'group_id'}, {'group_id'}),
     'photos.saveWallPhoto': ('media', {'group_id', 'server', 'photo', 'hash'}, {'group_id', 'server', 'photo', 'hash'}),
     'wall.post': ('editor', {'owner_id', 'message', 'from_group', 'signed', 'guid'}, {'owner_id', 'message', 'from_group', 'signed', 'guid', 'attachments', 'publish_date', 'primary_attachments_mode'}),
+    'wall.createComment': ('editor', {'owner_id', 'post_id', 'message', 'guid'}, {'owner_id', 'post_id', 'message', 'guid'}),
+    'wall.getComment': ('editor', {'owner_id', 'comment_id'}, {'owner_id', 'comment_id', 'extended'}),
     'wall.edit': ('editor', {'owner_id', 'post_id'}, {'owner_id', 'post_id', 'message', 'attachments', 'publish_date'}),
     'wall.delete': ('editor', {'owner_id', 'post_id'}, {'owner_id', 'post_id'}),
     'wall.repost': ('editor', {'object', 'group_id'}, {'object', 'group_id'}),
     'video.save': ('media', {'group_id', 'name', 'wallpost'}, {'group_id', 'name', 'wallpost'}),
-    'video.get': ('reader', {'videos'}, {'videos'}),
+    'video.get': ('editor', {'videos'}, {'videos'}),
     'stories.getVideoUploadServer': ('media', {'group_id'}, {'group_id', 'add_to_news', 'link_url', 'link_text'}),
     'stories.getPhotoUploadServer': ('media', {'group_id'}, {'group_id', 'add_to_news', 'link_url', 'link_text'}),
     'stories.save': ('media', {'upload_results'}, {'upload_results', 'extended'}),
-    'stories.getById': ('reader', {'stories'}, {'stories', 'extended'}),
+    'stories.getById': ('editor', {'stories'}, {'stories', 'extended'}),
     'stories.delete': ('editor', {'owner_id', 'story_id'}, {'owner_id', 'story_id'}),
 }
 
@@ -153,10 +155,15 @@ class VKHTTPTransport:
             raise ValueError('unknown VK token role')
         self._tokens = dict(tokens)
         self.account_type = 'vk_' + tokens['editor'].kind if 'editor' in tokens else None
+        self.reader_kind = tokens['reader'].kind if 'reader' in tokens else None
 
     def permits(self, role: str, method: str, *, group_id: int, scheduled=False) -> bool:
         token = self._tokens.get(role)
-        if token is None or not role_allowed(role, method) or token.kind not in {'user', 'group'}:
+        if token is None or not role_allowed(role, method):
+            return False
+        if token.kind == 'service':
+            return role == 'reader' and method in READ_ROLES
+        if token.kind not in {'user', 'group'}:
             return False
         if token.kind == 'user':
             return True
