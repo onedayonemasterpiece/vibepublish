@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- Telegram Rich Messages: add a closed typed content model and a dedicated
+  owner-scoped Bot API sender for immediate new channel posts. Interleaved
+  paragraph/heading/divider/photo blocks are compiled with multipart
+  `attach://` media references and verified against the returned message
+  structure. Native MTProto scheduling, edit, story, forwarding and channel
+  history are not claimed or emulated; ambiguous sends remain
+  `outcome_unknown`. Existing MTProto queues and bindings are unchanged.
+  Deployment, Bot API credential provisioning and live channel acceptance
+  remain separate gates.
+
 - Production worker: align the canonical VK token selection and installer regression checks with the verified owner credential `VK_USER_TOKEN1`; preserve explicit selection without fallback. Live activation and the missed publication remain separate from source delivery.
 
 - VK photo reads: record per-download duration, DNS/header timing and cancellation phase in existing sanitized provider diagnostics. Preserve read results, photo budget and no-retry behavior.
