@@ -75,10 +75,12 @@ DEFS = {
         arm("mention", {"label": string(1000), "target_ref": ID}, ("label", "target_ref")),
         arm("emoji", {"alias": ALIAS}, ("alias",))]},
     "telegram_rich_block": {"oneOf": [
-        arm("paragraph", {"text": string()}, ("text",)),
-        arm("heading", {"text": string(), "size": {"type": "integer", "minimum": 1, "maximum": 6}}, ("text", "size")),
-        arm("divider"),
-        arm("photo", {"media_index": {"type": "integer", "minimum": 0, "maximum": 9}}, ("media_index",))]},
+        obj({"type": {"const": "paragraph"}, "text": string()}, ("type", "text")),
+        obj({"type": {"const": "heading"}, "text": string(),
+             "size": {"type": "integer", "minimum": 1, "maximum": 6}}, ("type", "text", "size")),
+        obj({"type": {"const": "divider"}}, ("type",)),
+        obj({"type": {"const": "photo"},
+             "media_index": {"type": "integer", "minimum": 0, "maximum": 9}}, ("type", "media_index"))]},
     "content": {"oneOf": [
         obj({"text": {**string(), "minLength": 0}, "format": enum("plain", "markdown")}, ("text",)),
         obj({"paragraphs": array(array(ref("inline"), 1, 200), 1, 100)}, ("paragraphs",)),
