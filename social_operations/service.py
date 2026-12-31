@@ -633,6 +633,13 @@ class Application:
                 raise DomainError('telegram_rich_requires_bot_api',
                                   'Telegram Rich Messages require a Bot API destination binding',
                                   'contact_owner')
+            delivery_intent = target.get('delivery', {'kind': 'now'})
+            if (action != 'publish' or target.get('surface', 'post') != 'post'
+                    or delivery_intent.get('kind') != 'now' or existing is not None
+                    or topic_root_id or target.get('thread_ref') or target.get('story_link')):
+                raise DomainError('telegram_bot_api_rich_lifecycle_unsupported',
+                                  'Bot API Rich Messages currently support immediate new channel posts only; native scheduling, edits and topic/story routing are not emulated',
+                                  'contact_owner')
             from .telegram_rich import validate_telegram_rich_content
             telegram_rich_blocks = validate_telegram_rich_content(content, assets)
         elif binding['account_type'] == 'telegram_bot_api':
