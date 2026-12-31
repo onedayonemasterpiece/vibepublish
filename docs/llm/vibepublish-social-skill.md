@@ -188,7 +188,7 @@ It does **not** support the MTProto native queue, scheduling, edits, stories,
 forwarding, forum topics or channel-history reads. Never replace or bypass an
 existing scheduled post with an immediate Bot API send. On uncertain send
 outcome, do not repeat the publication; reconciliation remains unknown without
-provider history.
+provider history. See the [complete Telegram Rich Messages implementation guide](../features/social-operations/telegram-rich-messages.md) for the typed block model, admission contract and lifecycle boundaries.
 
 ## Telegram custom emoji:
 
