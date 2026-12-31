@@ -177,7 +177,7 @@ class TelegramBotAPIRichAdapter:
                 f"vibepublish-rich-{index + 1}.{extension}", data, mime,
             )
 
-        await hooks.emit_progress("sending_rich_message", "started",
+        await hooks.emit_progress("submitting", "started",
                                    "Sending Telegram Bot API Rich Message")
         await hooks.before_effect(request.attempt_id, request.plan_digest)
         from social_operations.provider_diagnostics import provider_call
@@ -228,7 +228,7 @@ class TelegramBotAPIRichAdapter:
             "rich_block_count": len(blocks),
             "provider_media_count": len(media_ids),
         }))
-        await hooks.emit_progress("rich_message_verified", "completed",
+        await hooks.emit_progress("verifying", "completed",
                                   "Telegram returned the exact Rich Message block structure and media identities")
         return Observation("published", (remote,))
 
