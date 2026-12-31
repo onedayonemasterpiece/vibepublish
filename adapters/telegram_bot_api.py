@@ -46,7 +46,16 @@ class TelegramBotAPIRichAdapter:
                 response = await self.client.post(url, data=payload or {}, files=files)
             else:
                 response = await self.client.post(url, json=payload or {})
+            status_code = getattr(response, "status_code", 200)
+            if type(status_code) is int and status_code >= 500:
+                if mutation:
+                    raise OutcomeUnknown("telegram_bot_api_response_unknown")
+                raise DomainError("telegram_bot_api_preflight_failed",
+                                  "Telegram Bot API preflight did not return a usable response",
+                                  "contact_owner")
             body = response.json()
+        except OutcomeUnknown:
+            raise
         except Exception:
             if mutation:
                 raise OutcomeUnknown("telegram_bot_api_response_unknown") from None
