@@ -24,10 +24,10 @@ class SkillExamplesTests(unittest.TestCase):
 
     def test_rare_flows_are_linked_not_inlined(self):
         text = SKILL.read_text()
-        self.assertIn('Version: `1.8.0`', text)
+        self.assertIn('Version: `1.9.0`', text)
         for path in ('mcp-contract-v1.md', 'asset-ingress.md', 'media-store/README.md',
                      'vk-media-binding.md', 'network-footers.md',
-                     'telegram-custom-emoji-v1.md'):
+                     'telegram-custom-emoji-v1.md', 'telegram-rich-messages.md'):
             with self.subTest(path=path):
                 self.assertIn(path, text)
         self.assertIn('No manual LLM base64 or SHA-256', text)
