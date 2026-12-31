@@ -74,9 +74,15 @@ DEFS = {
         arm("link", {"label": string(1000), "url": URL}, ("label", "url")),
         arm("mention", {"label": string(1000), "target_ref": ID}, ("label", "target_ref")),
         arm("emoji", {"alias": ALIAS}, ("alias",))]},
+    "telegram_rich_block": {"oneOf": [
+        arm("paragraph", {"text": string()}, ("text",)),
+        arm("heading", {"text": string(), "size": {"type": "integer", "minimum": 1, "maximum": 6}}, ("text", "size")),
+        arm("divider"),
+        arm("photo", {"media_index": {"type": "integer", "minimum": 0, "maximum": 19}}, ("media_index",))]},
     "content": {"oneOf": [
         obj({"text": {**string(), "minLength": 0}, "format": enum("plain", "markdown")}, ("text",)),
-        obj({"paragraphs": array(array(ref("inline"), 1, 200), 1, 100)}, ("paragraphs",))]},
+        obj({"paragraphs": array(array(ref("inline"), 1, 200), 1, 100)}, ("paragraphs",)),
+        obj({"format": {"const": "telegram_rich"}, "blocks": array(ref("telegram_rich_block"), 1, 100)}, ("format", "blocks"))]},
     "renderings": obj({p: ref("content") for p in ("telegram", "vk", "max")}),
     "delivery": {"oneOf": [arm("now"), arm("at", {
         "at": DATE}, ("at",))]},
