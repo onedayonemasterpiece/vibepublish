@@ -727,7 +727,14 @@ async def test_unmanaged_external_scheduled_text_post_cannot_gain_media(env):
         native_target=TARGET,
     )
     env.tg.remote = replace(item, fingerprint=identity(item))
-    fresh, _ = await fresh_read(env, "https://t.me/c/101/993")
+    scheduled_read = await call(env, "read", {
+        "query": {"kind": "scheduled", "destination": "telegram"},
+    })
+    assert "error" not in scheduled_read, scheduled_read
+    assert await env.worker.run_once()
+    scheduled_items = receipt(env, scheduled_read)["items"]
+    assert len(scheduled_items) == 1
+    fresh, _ = await fresh_read(env, scheduled_items[0]["ref"])
     before = ledger(env)
     result = await call(env, "publication_update", update_args(env, fresh))
     assert result["error"]["code"] == "external_media_replace_needs_review"
