@@ -11,6 +11,7 @@ import os
 import re
 from contextlib import AsyncExitStack, asynccontextmanager
 from .telegram import TelethonTypes
+from .telegram_bot_api import TelegramBotAPIRichAdapter
 from .telegram_direct import DirectTargetTelegramAdapter
 from .vk import VKAdapter
 from .vk_transport import VKHTTPTransport, VKToken
@@ -40,6 +41,13 @@ def telegram_credentials(bundle):
     return bundle
 
 
+def telegram_bot_api_credentials(bundle):
+    if (set(bundle) != {'token'} or not isinstance(bundle['token'], str)
+            or not re.fullmatch(r'[0-9]{6,}:[A-Za-z0-9_-]{20,}', bundle['token'])):
+        raise DomainError('native_credentials_invalid', next_action='reauthorize')
+    return bundle
+
+
 def vk_credentials(bundle):
     if set(bundle) != {'roles'} or not isinstance(bundle['roles'], dict) or set(bundle['roles']) - {'reader', 'editor', 'media'}:
         raise DomainError('native_credentials_invalid', next_action='reauthorize')
@@ -60,7 +68,7 @@ def vk_credentials(bundle):
 
 
 @asynccontextmanager
-async def native_adapters(store, *, env=None, telegram_factory=None, tl=None, vk_factory=VKHTTPTransport, max_factory=None, exclude_providers=()):
+async def native_adapters(store, *, env=None, telegram_factory=None, telegram_bot_api_factory=None, tl=None, vk_factory=VKHTTPTransport, max_factory=None, exclude_providers=()):
     """A worker-only lifetime; caller must explicitly enable native connections.
 
     max_factory is an async context manager callable accepting keyword-only
@@ -108,7 +116,23 @@ async def native_adapters(store, *, env=None, telegram_factory=None, tl=None, vk
                         factory(connection_id=connection['id'], env=env))
                     continue
                 bundle = _bundle(connection['secret_ref'], env)
-                if connection['provider'] == 'telegram' and account in {'mtproto_user', 'mtproto_bot'}:
+                if connection['provider'] == 'telegram' and account == 'telegram_bot_api':
+                    credentials = telegram_bot_api_credentials(bundle)
+                    if telegram_bot_api_factory is None:
+                        import httpx
+                        client_factory = httpx.AsyncClient
+                    else:
+                        client_factory = telegram_bot_api_factory
+                    client = client_factory(
+                        timeout=20.0, trust_env=False,
+                        follow_redirects=False,
+                    )
+                    client = await resources.enter_async_context(client)
+                    adapters[connection['id']] = TelegramBotAPIRichAdapter(
+                        client, connection_id=connection['id'],
+                        token=credentials['token'], clock=store.clock,
+                    )
+                elif connection['provider'] == 'telegram' and account in {'mtproto_user', 'mtproto_bot'}:
                     credentials = telegram_credentials(bundle)
                     compiler = tl or TelethonTypes()  # Version check before any connection.
                     if telegram_factory is None:
