@@ -626,16 +626,27 @@ class Application:
                 if fixture and fixture[0]:
                     raise DomainError('fixture_asset_native_publish_forbidden', next_action='contact_owner')
         admission_error = None
+        telegram_rich_blocks = None
+        is_telegram_rich = isinstance(content, dict) and content.get('format') == 'telegram_rich'
+        if is_telegram_rich:
+            if binding['provider'] != 'telegram' or binding['account_type'] != 'telegram_bot_api':
+                raise DomainError('telegram_rich_requires_bot_api',
+                                  'Telegram Rich Messages require a Bot API destination binding',
+                                  'contact_owner')
+            from .telegram_rich import validate_telegram_rich_content
+            telegram_rich_blocks = validate_telegram_rich_content(content, assets)
+        elif binding['account_type'] == 'telegram_bot_api':
+            raise DomainError('telegram_bot_api_rich_content_required')
         if action == 'approve':
             self.emojis.frozen_access(db, actor, content)
-        elif action not in ('forward', 'cancel', 'delete', 'react'):
+        elif action not in ('forward', 'cancel', 'delete', 'react') and not is_telegram_rich:
             try:
                 content = self.emojis.compile(db, actor, content, binding, target)
             except DomainError as exc:
                 if exc.code not in {'emoji_fallback_required', 'rich_fallback_needs_review'} or action != 'publish':
                     raise
                 admission_error, content = exc.code, {'text': ''}
-        if (action == 'publish' and actor.owner and not admission_error
+        if (action == 'publish' and actor.owner and not admission_error and not is_telegram_rich
                 and target.get('surface', 'post') == 'post' and not target.get('thread_ref')):
             content = append_network_footer(
                 binding['alias'], binding['provider'], content,
@@ -643,7 +654,11 @@ class Application:
                 has_media=bool(assets) or pending_visual,
                 telegram_user=binding['provider'] == 'telegram' and binding['account_type'] == 'mtproto_user',
             )
-        if action not in ('forward', 'cancel', 'delete', 'react') and not assets and not content.get('text', '').strip() and not pending_visual and not admission_error:
+        has_content_text = (
+            bool(content.get('text', '').strip()) if not is_telegram_rich
+            else bool(any(block['type'] in {'paragraph', 'heading'} for block in telegram_rich_blocks))
+        )
+        if action not in ('forward', 'cancel', 'delete', 'react') and not assets and not has_content_text and not pending_visual and not admission_error:
             raise DomainError('empty_publication')
         delivery = target.get('delivery', {'kind': 'now'})
         scheduled = timestamp(parse_time(delivery['at'])) if delivery.get('at') else None
