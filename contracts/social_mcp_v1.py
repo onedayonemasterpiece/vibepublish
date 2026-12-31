@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 import json
 
-VERSION = "1.13.0-runtime"
+VERSION = "1.14.0-runtime"
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
 
 
