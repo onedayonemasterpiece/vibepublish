@@ -1,5 +1,18 @@
 # VibePublish Social Operations
 
+## Telegram Rich Messages — 2026-12-31
+
+The typed Bot API Rich Message path is documented in
+[telegram-rich-messages.md](telegram-rich-messages.md). It supports
+immediate new channel posts on an explicitly configured
+`telegram_bot_api` connection, with inline ordered photo blocks.
+It does not replace the existing MTProto channel binding: native schedules,
+edits and history reads remain on the existing path. Bot API lacks native
+scheduled delivery and channel-history reads, so no local scheduler or
+automatic fallback is permitted. Source implementation does not prove
+production deployment or live acceptance.
+
+
 ## MAX reliability repair — 2026-11-03
 
 Live release readback found the same scheduled native ID, text/entities, clock, correlation and attachment count across independent loads, with only signed CDN URLs rotating. Status: **Not done** until follow-up live verification. Cross-load queue comparison uses attachment count; native receipts bind the fresh references with the existing source attribution, without comparing stale CDN URLs. In-page pre-dispatch media guards are preserved.
