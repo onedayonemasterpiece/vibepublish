@@ -47,7 +47,7 @@ class FakeBotAPI:
         if method == "sendRichMessage":
             if self.fail_send:
                 raise TimeoutError("fixture timeout")
-            submitted = json.loads(data["rich_message"])
+            submitted = __import__("json").loads(data["rich_message"])
             output_blocks = []
             for block in submitted["blocks"]:
                 if block["type"] in {"paragraph", "heading"}:
