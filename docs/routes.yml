@@ -19,6 +19,7 @@ sections:
   architecture:
     overview: docs/architecture/overview.md
     social_runtime: docs/features/social-operations/implementation-design-v1.md
+    telegram_rich_messages: docs/features/social-operations/telegram-rich-messages.md
   operations:
     dependency_sdk_verification: docs/operations/dependency-sdk-verification.md
     requirements_governance: docs/operations/requirements-governance.md
