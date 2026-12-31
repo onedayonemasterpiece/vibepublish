@@ -8,6 +8,7 @@ from .domain import DomainError
 
 MAX_BLOCKS = 100
 MAX_TEXT_UNITS = 4096
+MAX_PHOTOS = 10
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 
 
@@ -26,6 +27,9 @@ def validate_telegram_rich_content(content: Any, assets) -> tuple[dict, ...]:
             or not isinstance(content.get("blocks"), list)
             or not 1 <= len(content["blocks"]) <= MAX_BLOCKS):
         raise DomainError("telegram_rich_content_invalid")
+
+    if len(assets) > MAX_PHOTOS:
+        raise DomainError("telegram_rich_media_limit")
 
     blocks = []
     photo_indices = []
