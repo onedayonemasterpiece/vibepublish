@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Telegram native scheduled posts: allow one image to be added to an exact, fresh
+  Vibe-managed text-only queue item through the existing MTProto edit-in-place
+  path. Preserve the original native message ID and scheduled timestamp.
+  Unmanaged/external items, stale references, existing media and multi-image
+  additions remain refused; no local scheduler, cancel/recreate or repost.
+
+
 - Production worker: align the canonical VK token selection and installer regression checks with the verified owner credential `VK_USER_TOKEN1`; preserve explicit selection without fallback. Live activation and the missed publication remain separate from source delivery.
 
 - VK photo reads: record per-download duration, DNS/header timing and cancellation phase in existing sanitized provider diagnostics. Preserve read results, photo budget and no-retry behavior.

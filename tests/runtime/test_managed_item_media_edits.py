@@ -48,9 +48,13 @@ class OfflineMediaProvider:
                       for a in request.assets)
         if not media and request.existing:
             media = request.existing.provider_media
+        scheduled = bool(request.existing and request.existing.namespace == "scheduled")
+        namespace = "scheduled" if scheduled else "published"
+        scheduled_at = request.existing.scheduled_at if scheduled else None
         item = RemoteItem(
             request.existing.native_id if request.existing else NATIVE,
-            "published", content["text"], "", timestamp(self.clock()),
+            namespace, content["text"], "", timestamp(self.clock()),
+            scheduled_at=scheduled_at,
             native_target=request.native_target,
             media_hashes=tuple(a.sha256 for a in request.assets),
             provider_media=media,
@@ -60,7 +64,8 @@ class OfflineMediaProvider:
         self.remote = replace(item, fingerprint=identity(item))
         if self.lose_edit_receipt and request.action == "edit":
             raise OutcomeUnknown("fixture_edit_receipt_lost")
-        return Observation("edited" if request.action == "edit" else "published", (self.remote,))
+        observed = "provider_scheduled" if scheduled else ("edited" if request.action == "edit" else "published")
+        return Observation(observed, (self.remote,))
 
     async def read(self, request, hooks):
         self.reads += 1
@@ -640,3 +645,98 @@ async def test_publication_edit_after_scheduled_item_went_out_points_to_item_ref
     assert result["error"]["code"] == "native_item_published", result
     assert result["next_action"] == "refresh"
     assert ledger(env) == before and len(env.tg.effects) == 1
+
+
+@pytest.mark.asyncio
+async def test_managed_scheduled_text_only_post_can_gain_one_photo_without_moving_queue(env):
+    execute = env.tg.execute
+
+    async def queued(prepared, hooks):
+        observation = await execute(prepared, hooks)
+        env.tg.remote = replace(
+            env.tg.remote, namespace="scheduled",
+            scheduled_at=prepared.request.scheduled_at,
+            fingerprint="",
+        )
+        env.tg.remote = replace(env.tg.remote, fingerprint=identity(env.tg.remote))
+        return Observation("provider_scheduled", (env.tg.remote,))
+
+    env.tg.execute = queued
+    at = timestamp(env.now[0] + 3600)
+    original = await call(env, "publish", {
+        "to": ["telegram"],
+        "content": {"text": "Original scheduled caption"},
+        "delivery": {"kind": "at", "at": at},
+        "request_key": "scheduled-text-only",
+    })
+    assert "error" not in original, original
+    assert await env.worker.run_once()
+    initial = receipt(env, original)
+    assert initial["state"] == "scheduled", initial
+    initial_tg = next(item for item in initial["deliveries"] if item["provider"] == "telegram")
+    assert initial_tg["state"] == "scheduled"
+    assert initial_tg["observed"] == "provider_scheduled"
+    fresh, _ = await fresh_read(env, initial_tg["item_ref"])
+    before = old_evidence(env, original)
+
+    accepted = await call(env, "publication_update", {
+        "item_ref": fresh,
+        "change": {"kind": "edit", "media": [media(env.assets[1])]},
+        "request_key": "attach-first-photo-to-queued-post",
+    })
+    assert "error" not in accepted, accepted
+    assert accepted["resource_id"] == original["resource_id"]
+    assert accepted["revision"] == 2
+
+    with env.store.connection() as db:
+        attempt = db.execute(
+            "SELECT plan FROM attempts WHERE operation_id=?",
+            (accepted["operation_id"],),
+        ).fetchone()
+    plan = json.loads(attempt["plan"])
+    assert plan["action"] == "edit"
+    assert plan["scheduled_at"] == at
+    assert plan["existing"]["namespace"] == "scheduled"
+    assert plan["existing"]["native_id"] == NATIVE
+    assert len(plan["assets"]) == 1
+    assert plan["assets"][0]["ref"] == env.assets[1]
+
+    assert await env.worker.run_once()
+    done = receipt(env, accepted)
+    assert done["state"] == "scheduled", done
+    telegram = next(item for item in done["deliveries"] if item["provider"] == "telegram")
+    assert telegram["state"] == "scheduled"
+    assert telegram["observed"] == "provider_scheduled"
+    assert env.tg.remote.native_id == NATIVE
+    assert env.tg.remote.namespace == "scheduled"
+    assert env.tg.remote.scheduled_at == at
+    assert len(env.tg.remote.provider_media) == 1
+    assert [request.action for request in env.tg.effects] == ["publish", "edit"]
+    assert env.tg.effects[-1].existing.native_id == NATIVE
+    assert env.tg.effects[-1].existing.namespace == "scheduled"
+    assert env.tg.effects[-1].scheduled_at == at
+    assert old_evidence(env, original) == before
+
+
+@pytest.mark.asyncio
+async def test_unmanaged_external_scheduled_text_post_cannot_gain_media(env):
+    scheduled_at = timestamp(env.now[0] + 3600)
+    item = RemoteItem(
+        "993", "scheduled", "External scheduled caption", "",
+        timestamp(env.now[0]), scheduled_at=scheduled_at,
+        native_target=TARGET,
+    )
+    env.tg.remote = replace(item, fingerprint=identity(item))
+    scheduled_read = await call(env, "read", {
+        "query": {"kind": "scheduled", "destination": "telegram"},
+    })
+    assert "error" not in scheduled_read, scheduled_read
+    assert await env.worker.run_once()
+    scheduled_items = receipt(env, scheduled_read)["items"]
+    assert len(scheduled_items) == 1
+    fresh, _ = await fresh_read(env, scheduled_items[0]["ref"])
+    before = ledger(env)
+    result = await call(env, "publication_update", update_args(env, fresh))
+    assert result["error"]["code"] == "external_media_replace_needs_review"
+    assert ledger(env) == before
+    assert not env.tg.effects and not env.vk.effects
