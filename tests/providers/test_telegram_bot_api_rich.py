@@ -90,8 +90,12 @@ class Journal:
 
 
 def make_asset(index=1):
-    # A tiny valid JPEG fixture signature; the wire helper preserves small JPEGs.
-    data = b"\xff\xd8\xff" + bytes([index]) * 128 + b"\xff\xd9"
+    from io import BytesIO
+    from PIL import Image
+
+    output = BytesIO()
+    Image.new("RGB", (16, 10), (40 * index, 80, 120)).save(output, format="JPEG", quality=90)
+    data = output.getvalue()
     return Asset(
         ref=f"asset_{index}",
         sha256=hashlib.sha256(data).hexdigest(),
