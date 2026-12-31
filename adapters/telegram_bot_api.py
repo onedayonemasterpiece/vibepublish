@@ -177,6 +177,8 @@ class TelegramBotAPIRichAdapter:
                 f"vibepublish-rich-{index + 1}.{extension}", data, mime,
             )
 
+        # All deterministic local media work is complete before the durable
+        # dispatch fence. Only the subsequent Bot API call can create an effect.
         await hooks.emit_progress("submitting", "started",
                                    "Sending Telegram Bot API Rich Message")
         await hooks.before_effect(request.attempt_id, request.plan_digest)
