@@ -108,16 +108,23 @@ def adopt(app, db, actor, args, source, binding, remote, *, persist=True):
     if binding['provider'] != 'telegram' or change['kind'] != 'edit':
         raise DomainError('external_media_replace_needs_review', next_action='contact_owner')
     media = change.get('media')
+    scheduled_add = remote.get('namespace') == 'scheduled'
+    namespace = remote.get('namespace')
+    now = app.store.clock()
     if (not isinstance(media, list) or len(media) != 1
-            or media[0].get('role', 'image') not in {'image', 'video'}
-            or remote.get('namespace') != 'published' or remote.get('origin')
+            or media[0].get('role', 'image') not in ({'image'} if scheduled_add else {'image', 'video'})
+            or namespace not in {'published', 'scheduled'} or remote.get('origin')
             or remote.get('native_target') != binding['native_id']
             or source['native_id'] != remote.get('native_id')
-            or source['namespace'] != 'published'
+            or source['namespace'] != namespace
             or len(remote.get('member_ids') or [remote['native_id']]) != 1
-            or len(remote.get('provider_media', [])) != 1):
+            or len(remote.get('provider_media', [])) != (0 if scheduled_add else 1)
+            or (scheduled_add and (
+                not remote.get('scheduled_at')
+                or parse_time(remote['scheduled_at']) < now + 60
+                or remote.get('media_hashes')))):
         raise DomainError('managed_media_shape_unsupported', next_action='contact_owner')
-    _fresh_read(db, actor, source, binding, remote, app.store.clock())
+    _fresh_read(db, actor, source, binding, remote, now)
     publications = db.execute(
         "SELECT DISTINCT o.publication_id FROM attempts a JOIN operations o ON o.id=a.operation_id "
         "WHERE o.tenant_id=? AND o.principal_id=? AND o.actor_epoch=? "
@@ -125,9 +132,9 @@ def adopt(app, db, actor, args, source, binding, remote, *, persist=True):
         "AND a.binding_id=? AND a.binding_epoch=? "
         "AND json_extract(a.checkpoint,'$.remote.native_id')=? "
         "AND json_extract(a.checkpoint,'$.remote.native_target')=? "
-        "AND json_extract(a.checkpoint,'$.remote.namespace')='published' LIMIT 21",
+        "AND json_extract(a.checkpoint,'$.remote.namespace')=? LIMIT 21",
         (actor.tenant_id, actor.principal_id, actor.epoch, binding['id'], binding['epoch'],
-         remote['native_id'], binding['native_id'])).fetchall()
+         remote['native_id'], binding['native_id'], namespace)).fetchall()
     if not publications:
         raise DomainError('external_media_replace_needs_review', next_action='contact_owner')
     if len(publications) != 1:
@@ -147,26 +154,49 @@ def adopt(app, db, actor, args, source, binding, remote, *, persist=True):
     child = matches[0]
     old = json.loads(child['plan'])
     tracked = json.loads(child['checkpoint']).get('remote', {})
-    if not (child['state'] == 'verified' and child['observed'] in {'published', 'edited'}
-            and child['binding_epoch'] == binding['epoch']
-            and digest(old) == child['plan_digest']
-            and old.get('provider') == 'telegram' and old.get('surface') == 'post'
-            and old.get('action') in {'publish', 'edit'}
-            and old.get('workload', 'publication') == 'publication'
-            and old.get('binding_id') == binding['id']
-            and old.get('binding_epoch') == binding['epoch']
-            and all(old.get(key) == binding[key] for key in
-                    ('connection_id', 'destination_id', 'account_type', 'secret_ref'))
-            and old.get('native_target') == binding['native_id']
-            and tracked.get('native_id') == remote['native_id']
-            and tracked.get('native_target') == remote['native_target']
-            and tracked.get('namespace') == 'published' and not tracked.get('origin')
-            and tracked.get('provider_media') == remote['provider_media']
-            and (tracked.get('member_ids') or [tracked.get('native_id')])
-                == (remote.get('member_ids') or [remote['native_id']])):
+    published_managed = (
+        child['state'] == 'verified' and child['observed'] in {'published', 'edited'}
+        and remote['namespace'] == 'published'
+        and tracked.get('namespace') == 'published'
+        and len(old.get('assets', [])) == 1
+        and old['assets'][0].get('role', 'image') in {'image', 'video'}
+        and len(remote.get('provider_media', [])) == 1
+    )
+    scheduled_text_only = (
+        child['state'] == 'scheduled' and child['observed'] == 'provider_scheduled'
+        and remote['namespace'] == 'scheduled'
+        and tracked.get('namespace') == 'scheduled'
+        and old.get('scheduled_at') == remote.get('scheduled_at')
+        and tracked.get('scheduled_at') == remote.get('scheduled_at')
+        and bool(remote.get('scheduled_at'))
+        and not old.get('assets')
+        and not remote.get('provider_media')
+        and not tracked.get('provider_media')
+        and not remote.get('media_hashes')
+        and not tracked.get('media_hashes')
+        and media[0].get('role', 'image') == 'image'
+    )
+    common_managed = (
+        child['binding_epoch'] == binding['epoch']
+        and digest(old) == child['plan_digest']
+        and old.get('provider') == 'telegram' and old.get('surface') == 'post'
+        and old.get('action') in {'publish', 'edit'}
+        and old.get('workload', 'publication') == 'publication'
+        and old.get('binding_id') == binding['id']
+        and old.get('binding_epoch') == binding['epoch']
+        and all(old.get(key) == binding[key] for key in
+                ('connection_id', 'destination_id', 'account_type', 'secret_ref'))
+        and old.get('native_target') == binding['native_id']
+        and tracked.get('native_id') == remote['native_id']
+        and tracked.get('native_target') == remote['native_target']
+        and not tracked.get('origin')
+        and tracked.get('provider_media') == remote.get('provider_media', [])
+        and (tracked.get('member_ids') or [tracked.get('native_id')])
+            == (remote.get('member_ids') or [remote['native_id']])
+    )
+    if not (common_managed and (published_managed or scheduled_text_only)):
         raise DomainError('managed_media_target_not_verified', next_action='review_outcome')
-    if (len(old.get('assets', [])) != 1
-            or old['assets'][0].get('role', 'image') not in {'image', 'video'}):
+    if not (published_managed or scheduled_text_only):
         raise DomainError('managed_media_shape_unsupported', next_action='contact_owner')
     # The fresh native read is the CAS. Never infer asset hashes from shared read access.
     existing = {**remote, 'media_hashes': []}
@@ -174,7 +204,9 @@ def adopt(app, db, actor, args, source, binding, remote, *, persist=True):
     if remote.get('entities_json', '[]') != '[]':
         content.update(format='telegram_entities', entities=json.loads(remote['entities_json']))
     target = {'content': content, 'media': media, 'surface': 'post',
-              'delivery': {'kind': 'now'}, 'mode': 'execute'}
+              'delivery': ({'kind': 'at', 'at': remote['scheduled_at']}
+                           if scheduled_text_only else {'kind': 'now'}),
+              'mode': 'execute'}
     target.update({key: value for key, value in change.items() if key != 'kind'})
     plan = app._plan(db, actor, binding, target, 'edit', existing)
     plan['managed_item_edit'] = {'source_attempt_id': child['id'],
