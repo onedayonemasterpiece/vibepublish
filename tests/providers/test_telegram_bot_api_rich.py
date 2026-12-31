@@ -270,6 +270,71 @@ def test_bot_api_credentials_are_strict_and_secret_safe():
             telegram_bot_api_credentials(invalid)
 
 
+@pytest.mark.asyncio
+async def test_bot_api_five_hundred_response_is_unknown_and_never_retried():
+    class ServerErrorBotAPI(FakeBotAPI):
+        async def post(self, url, *, json=None, data=None, files=None):
+            method = url.rsplit("/", 1)[-1]
+            if method == "sendRichMessage":
+                self.calls.append({"method": method, "json": json, "data": data, "files": files})
+                response = Response({"ok": False, "error_code": 500, "description": "Internal Server Error"})
+                response.status_code = 500
+                return response
+            return await super().post(url, json=json, data=data, files=files)
+
+    client = ServerErrorBotAPI()
+    adapter = make_adapter(client)
+    journal = Journal()
+    prepared = await adapter.prepare(make_request(), journal.hooks)
+    with pytest.raises(OutcomeUnknown) as error:
+        await adapter.execute(prepared, journal.hooks)
+    assert error.value.code == "telegram_bot_api_response_unknown"
+    assert len([call for call in client.calls if call["method"] == "sendRichMessage"]) == 1
+    assert journal.markers == [("attempt_rich", "a" * 64)]
+
+
+@pytest.mark.asyncio
+async def test_native_wiring_registers_bot_api_account_without_mtproto_fallback(tmp_path):
+    import json
+    from adapters.wiring import native_adapters
+    from social_operations.storage import Store
+
+    store = Store(tmp_path / "bot-api.sqlite")
+    owner = store.authenticate(store.create_principal("tenant", "owner", owner=True))
+    store.add_connection(
+        owner, "bot-api", "telegram", account_type="telegram_bot_api",
+        secret_ref="VIBEPUBLISH_TG_BOT_API",
+    )
+    store.bind(owner, "owner", "rich_channel", "bot-api", TARGET)
+
+    class Client:
+        def __init__(self):
+            self.closed = False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            self.closed = True
+
+    client = Client()
+    options = {}
+
+    def factory(**kwargs):
+        options.update(kwargs)
+        return client
+
+    env = {"VIBEPUBLISH_TG_BOT_API": json.dumps({"token": TOKEN})}
+    async with native_adapters(
+        store, env=env, telegram_bot_api_factory=factory,
+    ) as adapters:
+        adapter = adapters["bot-api"]
+        assert isinstance(adapter, TelegramBotAPIRichAdapter)
+        assert adapter.token == TOKEN
+    assert client.closed is True
+    assert options == {"timeout": 20.0, "trust_env": False, "follow_redirects": False}
+
+
 def test_rich_content_contract_model_accepts_only_the_closed_block_types():
     from contracts.social_mcp_v1 import catalog
 
