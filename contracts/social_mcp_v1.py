@@ -78,7 +78,7 @@ DEFS = {
         arm("paragraph", {"text": string()}, ("text",)),
         arm("heading", {"text": string(), "size": {"type": "integer", "minimum": 1, "maximum": 6}}, ("text", "size")),
         arm("divider"),
-        arm("photo", {"media_index": {"type": "integer", "minimum": 0, "maximum": 19}}, ("media_index",))]},
+        arm("photo", {"media_index": {"type": "integer", "minimum": 0, "maximum": 9}}, ("media_index",))]},
     "content": {"oneOf": [
         obj({"text": {**string(), "minLength": 0}, "format": enum("plain", "markdown")}, ("text",)),
         obj({"paragraphs": array(array(ref("inline"), 1, 200), 1, 100)}, ("paragraphs",)),
